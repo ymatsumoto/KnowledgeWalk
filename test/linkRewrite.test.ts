@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { Uri, __setWorkspaceFolders } from 'vscode';
-import { classifyLink, resolveResource } from '../src/renderer/linkRewrite';
+import { parseLineFragment, classifyLink, resolveResource } from '../src/renderer/linkRewrite';
 
 const BASE = Uri.parse('file:///ws/docs/index.md');
 
@@ -105,4 +105,12 @@ test('in an OKF bundle a root-relative path is read from the bundle root first',
   // Nowhere at all: the bundle, which is where OKF says it should have been.
   assert.equal(classifyLink('/gone.md', base, roots).target?.path, '/ws/handbook/wiki/gone.md');
   __setWorkspaceFolders([]);
+});
+
+test('line fragments address a place in a file', () => {
+  assert.deepEqual(parseLineFragment('L10'), { line: 9, column: 0, endLine: 9, endColumn: 0 });
+  assert.deepEqual(parseLineFragment('L10-L20'), { line: 9, column: 0, endLine: 19, endColumn: 0 });
+  assert.deepEqual(parseLineFragment('10,5'), { line: 9, column: 4, endLine: 9, endColumn: 4 });
+  assert.equal(parseLineFragment('lesson-1'), undefined);
+  assert.equal(parseLineFragment(undefined), undefined);
 });

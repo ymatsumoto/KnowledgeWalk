@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.5.0
+
+Catching up with VS Code's built-in Markdown preview:
+
+- **Updates in place.** When a file changes, only what differs is redrawn: images and
+  diagrams no longer flicker, folds and the selection stay, and the passage being read
+  stays where it is even when text is added above it.
+- Files outside the workspace, or excluded by `files.watcherExclude`, are followed too. A
+  file that is written to continuously is drawn as it grows instead of when it stops.
+  Images are reloaded when their files change.
+- **Scroll sync** between a preview and an editor side by side, in both directions, and
+  optionally a mark at the cursor's block. Follows `markdown.preview.scrollPreviewWithEditor`,
+  `scrollEditorWithPreview` and `markEditorSelection`.
+- VS Code's settings are honoured: `markdown.styles`, `markdown.preview.fontFamily`,
+  `fontSize`, `lineHeight`, `breaks` and `typographer`, `markdown.math.macros`,
+  `editor.wordWrap` in code blocks, and `files.encoding` (VS Code 1.100 or later).
+- Markdown plugins and preview styles contributed by other extensions are used; turn this
+  off with `knowledgeWalk.markdownExtensions`.
+- Raw HTML: relative `<img>`, `<video>`, `<audio>`, `srcset` and `<a href>` work.
+- Links to a line (`main.ts#L10`), to a folder, and to a page without its `.md`.
+- <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> switches between editor and preview, and
+  <kbd>Ctrl</kbd>+<kbd>K</kbd> <kbd>V</kbd> opens the preview to the side.
+- *Copy Image* and *Open Image* in the context menu.
+- All highlight.js languages, and fences written as `ts {1,3}`, `ts:file.ts` or `{.ts}`.
+- Heading ids drop full-width punctuation, so links to such headings agree with VS Code
+  and GitHub.
+
+Also fixed: diagrams containing `-->` were not redrawn after a colour theme change, and
+with `retainHiddenPreviews` off a tab came back at the top instead of where it was left.
+
 ## 0.4.1
 
 - The OKF bundle root is found even when no `index.md` declares `okf_version` (as in the

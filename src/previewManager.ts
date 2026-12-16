@@ -1,9 +1,13 @@
 import * as vscode from 'vscode';
-import type { PreviewState } from './protocol';
+import type { PreviewState, ToWebview } from './protocol';
+import { readSyncConfig } from './config';
 import { PreviewPanel, type PreviewHost } from './previewPanel';
 import type { EditModeTracker } from './editModeTracker';
 import type { WikiLinkIndex } from './wikiIndex';
 import type { OkfService } from './okf/service';
+
+/** Long enough for an editor's smooth scrolling to finish. */
+const FOLLOW_MS = 250;
 
 /**
  * Owns every open preview tab, decides whether a request opens a new tab or reveals an
@@ -15,6 +19,12 @@ export class PreviewManager implements vscode.Disposable, PreviewHost {
   private activePanel: PreviewPanel | undefined;
   private lastFocused: PreviewPanel | undefined;
   private readonly disposables: vscode.Disposable[] = [];
+  /** Document -> until when its editor's scrolling is our own doing; see syncEditors. */
+  private readonly editorFollows = new Map<string, number>();
+
+  private readonly resourceChanged = new vscode.EventEmitter<vscode.Uri>();
+  /** Fires with a document's URI when it, or an image in it, changed on disk. */
+  readonly onDidChangeResource = this.resourceChanged.event;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -23,6 +33,7 @@ export class PreviewManager implements vscode.Disposable, PreviewHost {
     readonly okf: OkfService
   ) {
     this.disposables.push(
+      this.resourceChanged,
       vscode.window.onDidChangeActiveTextEditor(() => this.syncActive()),
       vscode.window.tabGroups.onDidChangeTabs(() => this.syncActive())
     );
@@ -120,6 +131,57 @@ export class PreviewManager implements vscode.Disposable, PreviewHost {
   /** True when some tab is currently showing this document. */
   isShowing(uri: vscode.Uri): boolean {
     return this.find(uri) !== undefined;
+  }
+
+  notifyChanged(uri: vscode.Uri): void {
+    this.resourceChanged.fire(uri);
+  }
+
+  /** Scroll the previews of `uri` to where its text editor is. */
+  syncPreviews(uri: vscode.Uri, line: number): void {
+    this.sendTo(uri, { type: 'syncLine', line });
+  }
+
+  /** Mark the block holding the editor's cursor. */
+  markLine(uri: vscode.Uri, line: number): void {
+    this.sendTo(uri, { type: 'markLine', line });
+  }
+
+  private sendTo(uri: vscode.Uri, message: ToWebview): void {
+    const key = uri.toString();
+    for (const panel of this.panels) {
+      if (panel.isVisible && panel.currentUri?.toString() === key) {
+        panel.send(message);
+      }
+    }
+  }
+
+  /** Scroll the text editors of `uri` to where the reader scrolled its preview. */
+  syncEditors(uri: vscode.Uri, line: number): void {
+    if (!readSyncConfig(uri).scrollEditorWithPreview) {
+      return;
+    }
+    const key = uri.toString();
+    for (const editor of vscode.window.visibleTextEditors) {
+      if (editor.document.uri.toString() !== key) {
+        continue;
+      }
+      const row = Math.min(Math.max(0, Math.floor(line)), editor.document.lineCount - 1);
+      const column = Math.floor((line - row) * editor.document.lineAt(row).text.length);
+      this.editorFollows.set(key, Date.now() + FOLLOW_MS);
+      editor.revealRange(
+        new vscode.Range(row, Math.max(0, column), row + 1, 0),
+        vscode.TextEditorRevealType.AtTop
+      );
+    }
+  }
+
+  /**
+   * True while an editor is scrolling because its preview did. Reporting that back to
+   * the preview would make the two chase each other.
+   */
+  isEditorFollowing(uri: vscode.Uri): boolean {
+    return Date.now() < (this.editorFollows.get(uri.toString()) ?? 0);
   }
 
   /** Re-render every tab, e.g. after a settings change. */

@@ -3,10 +3,12 @@ import * as path from 'path';
 import type { FromWebview, LinkKind, NavMode, PreviewState, ToWebview } from './protocol';
 import type { PreviewSnapshot } from './api';
 import { NavigationHistory } from './history';
-import { readConfig, toWebviewConfig } from './config';
+import { readConfig, toWebviewConfig, type MdxConfig } from './config';
 import { readDocumentText } from './documentText';
-import { classifyLink } from './renderer/linkRewrite';
+import { classifyLink, parseLineFragment } from './renderer/linkRewrite';
 import { escapeHtml } from './renderer/highlight';
+import { contributedStyles, markdownPlugins, resolveUserStyle } from './markdownExtensions';
+import { ResourceWatcher } from './resourceWatcher';
 import { buildPreviewHtml } from './webviewHtml';
 import { log } from './log';
 import type { WikiLinkIndex } from './wikiIndex';
@@ -52,6 +54,10 @@ export interface PreviewHost {
   readonly okf: OkfService;
   /** Record that the reader wants this file in a text editor, not a preview. */
   markEditing(uri: vscode.Uri): void;
+  /** The document, or an image in it, changed on disk. */
+  notifyChanged(uri: vscode.Uri): void;
+  /** The reader scrolled the page to this (fractional) source line. */
+  syncEditors(uri: vscode.Uri, line: number): void;
 }
 
 /**
@@ -80,6 +86,13 @@ export class PreviewPanel {
   /** Source line the next render should aim at, set when the reader came from a cursor. */
   private pendingLine: number | undefined;
   private disposed = false;
+  /** Counts renders, so one overtaken by a newer one does not put old content back. */
+  private renderSequence = 0;
+  /** The navigation being rendered right now, if any. */
+  private navigating: NavMode | undefined;
+  /** Images that changed while shown -> when; part of their URL from then on. */
+  private readonly resourceVersions = new Map<string, number>();
+  private readonly resources = new ResourceWatcher((uri) => this.onResourceChanged(uri));
   private readonly disposables: vscode.Disposable[] = [];
 
   private readonly onDidDisposeEmitter = new vscode.EventEmitter<void>();
@@ -306,6 +319,23 @@ export class PreviewPanel {
     void this.render('refresh');
   }
 
+  send(message: ToWebview): void {
+    if (this.ready && !this.disposed) {
+      void this.panel.webview.postMessage(message);
+    }
+  }
+
+  private onResourceChanged(uri: vscode.Uri): void {
+    const document = this.currentUri;
+    if (!document) {
+      return;
+    }
+    if (uri.toString() !== document.toString()) {
+      this.resourceVersions.set(uri.toString(), Date.now());
+    }
+    this.host.notifyChanged(document);
+  }
+
   /** Re-render only if this tab is the one showing the given document. */
   refreshIfShowing(uri: vscode.Uri): void {
     if (this.currentUri?.toString() === uri.toString()) {
@@ -382,6 +412,7 @@ export class PreviewPanel {
   private resourceRoots(uri?: vscode.Uri): vscode.Uri[] {
     const roots = [
       this.extensionUri,
+      ...contributedStyles().roots,
       ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri),
     ];
     if (uri && uri.scheme === 'file') {
@@ -403,6 +434,11 @@ export class PreviewPanel {
     if (!entry || this.disposed) {
       return;
     }
+    // A change on disk that overtakes a navigation still has to land where the
+    // navigation was going.
+    if (mode === 'refresh' && this.navigating) {
+      mode = this.navigating;
+    }
     this.lastMode = mode;
     if (mode !== 'refresh') {
       this.lastNavigationAt = Date.now();
@@ -414,7 +450,8 @@ export class PreviewPanel {
     this.setTitle(uri);
 
     if (!this.ready) {
-      this.pendingMode = mode;
+      // A change on disk while the page loads must not turn an opening into a refresh.
+      this.pendingMode = mode === 'refresh' ? (this.pendingMode ?? mode) : mode;
       return;
     }
 
@@ -430,23 +467,29 @@ export class PreviewPanel {
       };
     }
 
+    const sequence = ++this.renderSequence;
+    this.navigating = mode === 'refresh' ? undefined : mode;
+    const isStale = () => this.disposed || sequence !== this.renderSequence;
+
     const cfg = readConfig(uri);
+    const resources = new Map<string, vscode.Uri>();
     this.history.setMaxLength(cfg.maxHistoryLength);
 
     let html: string;
     try {
-      const [text, renderer] = await Promise.all([
+      const [text, renderer, plugins] = await Promise.all([
         readDocumentText(uri),
         // Loaded on demand: markdown-it, highlight.js and KaTeX together are the bulk of
         // the extension bundle, and activation should not pay for them.
         import('./renderer/markdown'),
+        cfg.markdownExtensions ? markdownPlugins() : undefined,
         // Warmed alongside the read; prepare() below needs it, and so do wiki links.
         this.host.wikiIndex.ensure(),
       ]);
       // The reader can close the tab, or switch to the editor, while we are reading.
       // Touching the panel after that throws, so bail at every await boundary — this is
       // not a render failure and must not be counted as one.
-      if (this.disposed) {
+      if (isStale()) {
         return;
       }
       // Roots, front matter and every file the document mentions are looked up now, so
@@ -456,7 +499,7 @@ export class PreviewPanel {
         rootKey: cfg.wikiRootKey,
         fileExtensions: cfg.knownFileExtensions,
       });
-      if (this.disposed) {
+      if (isStale()) {
         return;
       }
       html = renderer.renderMarkdown(text, cfg, {
@@ -465,16 +508,19 @@ export class PreviewPanel {
         wikiIndex: this.host.wikiIndex,
         wikiRoot: prepared.roots.wikiRoot,
         prepared,
+        plugins,
+        resources,
+        resourceVersion: (resource) => this.resourceVersions.get(resource.toString()),
       });
     } catch (error) {
-      if (this.disposed) {
+      if (isStale()) {
         return;
       }
       renderErrors += 1;
       log.error(`could not render ${uri.fsPath}`, error);
       html = this.errorHtml(uri, error);
     }
-    if (this.disposed) {
+    if (isStale()) {
       return;
     }
 
@@ -487,10 +533,12 @@ export class PreviewPanel {
       linkId: entry.linkId,
       canGoBack: this.canGoBack,
       canGoForward: this.canGoForward,
-      config: toWebviewConfig(cfg),
+      config: toWebviewConfig(cfg, this.styleUrls(uri, cfg)),
       state: this.history.snapshot(),
       line: this.pendingLine,
     };
+    this.navigating = undefined;
+    this.resources.watch([uri, ...resources.values()]);
     this.renderCount += 1;
     this.lastHtml = html;
     // Aiming at a line is a one-off: a refresh or a link followed later must not drag
@@ -498,6 +546,16 @@ export class PreviewPanel {
     this.pendingLine = undefined;
     await this.panel.webview.postMessage(message);
     this.onDidChangeStateEmitter.fire();
+  }
+
+  private styleUrls(uri: vscode.Uri, cfg: MdxConfig): string[] {
+    const { webview } = this.panel;
+    return [
+      ...(cfg.markdownExtensions
+        ? contributedStyles().styles.map((style) => webview.asWebviewUri(style).toString())
+        : []),
+      ...cfg.styles.map((style) => resolveUserStyle(style, uri, webview)),
+    ];
   }
 
   private setTitle(uri: vscode.Uri): void {
@@ -517,8 +575,10 @@ export class PreviewPanel {
   private handleMessage(message: FromWebview): void {
     switch (message.type) {
       case 'ready': {
+        // A page that was already loaded and says so again was dropped while its tab was
+        // hidden; it comes back to where the reader was, not to the start.
+        const mode = this.pendingMode ?? (this.ready ? 'refresh' : this.lastMode);
         this.ready = true;
-        const mode = this.pendingMode ?? this.lastMode;
         this.pendingMode = undefined;
         void this.render(mode);
         return;
@@ -544,6 +604,13 @@ export class PreviewPanel {
       case 'position':
         this.lastPosition = { uri: message.uri, line: message.line };
         return;
+      case 'scrolled': {
+        const uri = this.currentUri;
+        if (uri?.toString() === message.uri) {
+          this.host.syncEditors(uri, message.line);
+        }
+        return;
+      }
       case 'settled':
         this.lastScroll = {
           mode: message.mode,
@@ -599,11 +666,43 @@ export class PreviewPanel {
     const target = vscode.Uri.parse(message.target);
 
     if (message.kind === 'file') {
-      void vscode.commands.executeCommand('vscode.open', target, {
-        viewColumn: this.panel.viewColumn,
-      });
+      void this.openFile(target, message);
       return;
     }
+    this.openDocument(target, message);
+  }
+
+  /** A link to something that does not look like Markdown. */
+  private async openFile(
+    target: vscode.Uri,
+    message: Extract<FromWebview, { type: 'navigate' }>
+  ): Promise<void> {
+    const type = await fileType(target);
+    if (type !== undefined && type & vscode.FileType.Directory) {
+      await vscode.commands.executeCommand('revealInExplorer', target);
+      return;
+    }
+    if (type === undefined && !path.posix.extname(target.path)) {
+      // `[page](other)` means other.md when there is no file called just "other".
+      const document = target.with({ path: `${target.path}.md` });
+      if ((await fileType(document)) !== undefined) {
+        if (!this.disposed) {
+          this.openDocument(document, message);
+        }
+        return;
+      }
+    }
+    const at = parseLineFragment(message.fragment);
+    await vscode.commands.executeCommand('vscode.open', target, {
+      viewColumn: this.panel.viewColumn,
+      selection: at && new vscode.Range(at.line, at.column, at.endLine, at.endColumn),
+    } satisfies vscode.TextDocumentShowOptions);
+  }
+
+  private openDocument(
+    target: vscode.Uri,
+    message: Extract<FromWebview, { type: 'navigate' }>
+  ): void {
 
     if (message.newTab) {
       this.host.openInNewTab(
@@ -628,6 +727,7 @@ export class PreviewPanel {
       return;
     }
     this.disposed = true;
+    this.resources.dispose();
     this.onDidDisposeEmitter.fire();
     this.onDidDisposeEmitter.dispose();
     this.onDidChangeStateEmitter.dispose();
@@ -635,6 +735,14 @@ export class PreviewPanel {
       disposable.dispose();
     }
     this.panel.dispose();
+  }
+}
+
+async function fileType(uri: vscode.Uri): Promise<vscode.FileType | undefined> {
+  try {
+    return (await vscode.workspace.fs.stat(uri)).type;
+  } catch {
+    return undefined;
   }
 }
 

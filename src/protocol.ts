@@ -37,6 +37,10 @@ export interface WebviewConfig {
   doubleClickToEdit: boolean;
   mermaid: boolean;
   scrollOffset: number;
+  font: { family?: string; size?: number; lineHeight?: number };
+  wordWrap: boolean;
+  /** Extra stylesheets: other extensions' first, then the reader's `markdown.styles`. */
+  styles: string[];
 }
 
 /** Host -> webview. */
@@ -58,6 +62,11 @@ export type ToWebview =
   | { type: 'config'; config: WebviewConfig }
   /** Scroll an already-rendered page to a source line; the tab was reused. */
   | { type: 'revealLine'; line: number }
+  /** A text editor of this document scrolled; `line` is fractional. */
+  | { type: 'syncLine'; line: number }
+  /** The cursor of a text editor of this document moved. */
+  | { type: 'markLine'; line: number }
+  | { type: 'copyImage'; index: number }
   /** Answer to a `peek`: what the linked page says about itself. */
   | {
       type: 'peekResult';
@@ -97,6 +106,8 @@ export type FromWebview =
       uri: string;
       line: number;
     }
+  /** The reader scrolled the page; `line` is the fractional source line at its top. */
+  | { type: 'scrolled'; uri: string; line: number }
   | { type: 'pageError'; message: string; stack?: string }
   /** The reader is hovering a link to a Markdown page; asks for its summary. */
   | { type: 'peek'; target: string }

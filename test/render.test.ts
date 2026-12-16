@@ -32,6 +32,13 @@ const CONFIG: MdxConfig = {
   wikiLinkFallback: 'unique',
   reclaimTextEditors: true,
   retainHiddenPreviews: true,
+  markdownExtensions: true,
+  breaks: false,
+  typographer: false,
+  mathMacros: {},
+  font: {},
+  styles: [],
+  wordWrap: false,
 };
 
 const index = new WikiLinkIndex();
@@ -92,7 +99,7 @@ test('headings get ids so #fragment links have something to land on', () => {
 
 test('mermaid blocks are left for the webview to draw, and disabled on request', () => {
   const enabled = render('index.md');
-  assert.match(enabled, /<pre class="mdx-mermaid"[^>]*data-mmd-src="/);
+  assert.match(enabled, /<pre class="mdx-mermaid"[^>]*>/);
   assert.match(enabled, /flowchart LR/);
 
   const disabled = render('index.md', { mermaid: false });
@@ -248,4 +255,101 @@ test('headings and fragments outside ASCII keep working', () => {
   const html = renderText('## 設定 Überblick\n\n[jump](#設定-überblick)\n');
   assert.match(html, /<h2 id="%E8%A8%AD%E5%AE%9A-%C3%BCberblick"/);
   assert.match(html, /data-mdx-kind="anchor"[^>]*data-mdx-fragment="設定-überblick"/);
+});
+
+// ------------------------------------------------ parity with VS Code's own preview
+
+function renderParity(text: string, overrides: Partial<MdxConfig> = {}, context: object = {}): string {
+  resetRenderer();
+  return renderMarkdown(
+    text,
+    { ...CONFIG, ...overrides },
+    { docUri: Uri.file(path.join(SAMPLES, 'index.md')), webview, wikiIndex: index, ...context }
+  );
+}
+
+test('raw HTML images and media resolve against the document', () => {
+  const html = renderParity(
+    '<img src="assets/logo.png" width=40>\n\ntext <img src=\'assets/a b.png\'/> more\n\n' +
+      '<video controls poster="p.png"><source src="v.mp4"></video>\n'
+  );
+  assert.match(html, /<img[^>]* src="https:\/\/webview\.test[^"]*\/samples\/assets\/logo\.png" width=40>/);
+  assert.match(html, /src="https:\/\/webview\.test[^"]*\/samples\/assets\/a%20b\.png"/);
+  assert.match(html, /poster="https:\/\/webview\.test[^"]*\/samples\/p\.png"/);
+  assert.match(html, /<source[^>]* src="https:\/\/webview\.test[^"]*\/samples\/v\.mp4"/);
+});
+
+test('raw HTML leaves remote, inline and look-alike attributes alone', () => {
+  const html = renderParity(
+    '<img alt="say src=x.png" src="https://e.com/a.png">\n\n<img src="data:image/png;base64,AA,B">\n\n<imgx src="a.png">\n'
+  );
+  assert.match(html, /<img alt="say src=x\.png" src="https:\/\/e\.com\/a\.png">/);
+  assert.match(html, /<img src="data:image\/png;base64,AA,B">/);
+  assert.match(html, /<imgx src="a\.png">/);
+});
+
+test('srcset candidates are resolved one by one', () => {
+  const html = renderParity('<picture><source srcset="a.png 1x, b.png 2x"><img src="a.png"></picture>\n');
+  assert.match(html, /srcset="https:\S*\/samples\/a\.png 1x, https:\S*\/samples\/b\.png 2x"/);
+});
+
+test('raw HTML links are followed like Markdown links, and numbered with them', () => {
+  const html = renderParity('[one](guide.md)\n\n<a href="sub/deep.md#top">two</a>\n\n[three](guide.md)\n');
+  assert.match(
+    html,
+    /<a data-mdx-link="1" data-mdx-kind="markdown" data-mdx-target="file:[^"]*\/samples\/sub\/deep\.md"[^>]*data-mdx-fragment="top" href=/
+  );
+  assert.match(html, /data-mdx-link="2"/);
+});
+
+test('every local image is reported for watching, and versioned once it changed', () => {
+  const resources = new Map<string, any>();
+  const html = renderParity(
+    '![a](assets/logo.png) ![r](https://e.com/r.png)\n\n<img src="b.png">\n',
+    {},
+    { resources, resourceVersion: (uri: any) => (uri.path.endsWith('b.png') ? 7 : undefined) }
+  );
+  assert.deepEqual([...resources.values()].map((uri) => path.basename(uri.path)), ['logo.png', 'b.png']);
+  assert.match(html, /logo\.png"/);
+  assert.match(html, /b\.png\?v=7"/);
+});
+
+test('markdown.preview.breaks and typographer are honoured', () => {
+  assert.doesNotMatch(renderParity('a\nb\n'), /<br>/);
+  assert.match(renderParity('a\nb\n', { breaks: true }), /a<br>/);
+  assert.match(renderParity('(c)\n', { typographer: true }), /©/);
+});
+
+test('math macros apply, and definitions in one document stay there', () => {
+  assert.match(renderParity('$\\RR$\n', { mathMacros: { '\\RR': '\\mathbb{R}' } }), /mathbb/);
+  const twice = { mathMacros: { '\\x': 'y' } };
+  renderParity('$\\gdef\\leak{q}\\leak$\n', twice);
+  assert.deepEqual(twice.mathMacros, { '\\x': 'y' });
+});
+
+test('heading ids drop full-width punctuation, as in VS Code and GitHub', () => {
+  const id = (heading: string) => decodeURIComponent(/id="([^"]+)"/.exec(renderParity(`# ${heading}\n`))![1]);
+  assert.equal(id('第1章：概要（案）'), '第1章概要案');
+  assert.equal(id('A & B'), 'a--b');
+});
+
+test('fences are highlighted whatever decorates the language name', () => {
+  for (const info of ['ts {1,3}', 'ts:src/a.ts', '{.ts}', 'typescriptreact', 'dockerfile', 'jsonc', 'haskell', 'shell']) {
+    assert.match(renderParity(`\`\`\`${info}\nlet x = "1"\n\`\`\`\n`), /class="hljs language-/, info);
+  }
+});
+
+test('contributed plugins extend the page, and a broken one does not cost it', () => {
+  const plugin = (md: any) => {
+    md.renderer.rules.hr = () => '<hr class="theirs">';
+    return md;
+  };
+  const broken = (md: any) => {
+    md.renderer.rules.hr = () => {
+      throw new Error('boom');
+    };
+    return md;
+  };
+  assert.match(renderParity('a\n\n***\n', {}, { plugins: [plugin] }), /class="theirs"/);
+  assert.match(renderParity('a\n\n***\n', {}, { plugins: [broken] }), /<hr/);
 });

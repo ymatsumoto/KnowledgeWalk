@@ -37,6 +37,10 @@ src/
   previewPanel.ts           one tab: navigation, title, host<->webview messages
   history.ts                the back/forward stack (no vscode dependency)
   reclaim.ts                turns stray Markdown text editors into previews
+  watcher.ts                re-renders previews when their document changes
+  resourceWatcher.ts        watches one preview's document and images, wherever they are
+  scrollSync.ts             editor <-> preview scrolling
+  markdownExtensions.ts     plugins and styles from other extensions, markdown.styles
   documentText.ts           reads a document without building a text model
   renderer/frontMatter.ts   YAML front matter: hidden, carded, or raw
   renderer/card.ts          the metadata card
@@ -78,6 +82,19 @@ same measurements read 1289 ms and 1.3 s. Three things keep it there:
 Previews stay loaded while their tab is hidden so switching back is instant. With many
 previews open that costs memory; `knowledgeWalk.retainHiddenPreviews: false` trades it for a
 re-render on return, and scroll position is preserved either way.
+
+## Following changes
+
+Three hooks feed one re-render, at most every 300 ms per document: edits in an open text
+editor, a workspace-wide file watcher, and a watcher per preview on the directories of the
+document and its images. The last one is there because the workspace watcher sees neither
+files outside the workspace nor those in `files.watcherExclude`; it watches directories
+because many tools save by replacing the file. The delay is not restarted by further
+changes, or a file an agent keeps writing to would never be drawn.
+
+The page is then changed in place with morphdom. Blocks are first paired up by content, so
+a paragraph inserted at the top does not rebuild the images and diagrams below it, and the
+scroll position is restored from the text that was on screen rather than from an offset.
 
 ## Two gestures that fight each other
 

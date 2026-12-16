@@ -9,6 +9,7 @@ import './navigation.test';
 import './editMode.test';
 import './scroll.test';
 import './sync.test';
+import './liveUpdate.test';
 import './okf.test';
 import './stress.test';
 import './schema.test';

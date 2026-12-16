@@ -58,6 +58,13 @@ const CONFIG: MdxConfig = {
   scrollOffset: 8,
   reclaimTextEditors: true,
   retainHiddenPreviews: true,
+  markdownExtensions: true,
+  breaks: false,
+  typographer: false,
+  mathMacros: {},
+  font: {},
+  styles: [],
+  wordWrap: false,
 };
 
 async function build(): Promise<WikiLinkIndex> {

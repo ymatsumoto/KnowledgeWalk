@@ -1,12 +1,12 @@
 import * as vscode from 'vscode';
 import type { PreviewManager } from './previewManager';
-import { isMarkdownUri } from './markdownUri';
 
 const DEBOUNCE_MS = 300;
 
 /**
  * Keep open previews in step with the file on disk and with unsaved edits made in a
- * split text editor. Changes are coalesced so typing does not re-render on every stroke.
+ * split text editor. Changes are coalesced so typing does not re-render on every stroke,
+ * but a file that never stops changing — an agent still writing it — is drawn as it grows.
  */
 export function registerWatchers(
   context: vscode.ExtensionContext,
@@ -17,13 +17,13 @@ export function registerWatchers(
   const schedule = (uri: vscode.Uri) => {
     // Every keystroke in every open document reaches onDidChangeTextDocument; only the
     // files a preview is actually showing are worth a timer.
-    if (!isMarkdownUri(uri) || !manager.isShowing(uri)) {
+    if (!manager.isShowing(uri)) {
       return;
     }
     const key = uri.toString();
-    const existing = pending.get(key);
-    if (existing) {
-      clearTimeout(existing);
+    // Not restarted by later changes: the render reads whatever is there when it runs.
+    if (pending.has(key)) {
+      return;
     }
     pending.set(
       key,
@@ -37,6 +37,7 @@ export function registerWatchers(
   const watcher = vscode.workspace.createFileSystemWatcher('**/*.{md,markdown,mdown,mkd,mkdn}');
 
   context.subscriptions.push(
+    manager.onDidChangeResource(schedule),
     watcher,
     watcher.onDidChange(schedule),
     watcher.onDidCreate(schedule),

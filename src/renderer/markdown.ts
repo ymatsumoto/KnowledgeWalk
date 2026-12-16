@@ -10,9 +10,11 @@ import katexPlugin from '@vscode/markdown-it-katex';
 import frontMatterPlugin from 'markdown-it-front-matter';
 import type { MdxConfig } from '../config';
 import { classifyLink, resolveResource } from './linkRewrite';
-import { escapeHtml, highlightCode } from './highlight';
+import { escapeHtml, fenceLanguage, highlightCode } from './highlight';
 import { renderFrontMatter, readFrontMatter } from './frontMatter';
 import { wikiLinkPlugin } from './wikiLink';
+import { rewriteHtml } from './rawHtml';
+import type { MarkdownPlugin } from '../markdownExtensions';
 import { okfCitePlugin } from './okfCite';
 import { parseOkf, type SourceEntry } from '../okf/model';
 import type { WikiLinkIndex } from '../wikiIndex';
@@ -38,6 +40,12 @@ export interface RenderContext {
   wikiRoot?: vscode.Uri;
   /** Roots, front matter and file existence looked up before rendering; see OkfService. */
   prepared?: PreparedDocument;
+  /** Plugins contributed by other extensions. */
+  plugins?: MarkdownPlugin[];
+  /** Filled with the local images and media the page shows, so they can be watched. */
+  resources?: Map<string, vscode.Uri>;
+  /** A number that changes when the file does, to get past the page's image cache. */
+  resourceVersion?(uri: vscode.Uri): number | undefined;
 }
 
 interface RenderEnv extends RenderContext {
@@ -60,7 +68,8 @@ function isBlockToken(token: Token): boolean {
   return !token.type.endsWith('_close') && !!token.map && token.map.length > 0;
 }
 
-let cached: { key: string; md: MarkdownIt } | undefined;
+let cached: { key: string; plugins: MarkdownPlugin[]; md: MarkdownIt } | undefined;
+const NO_PLUGINS: MarkdownPlugin[] = [];
 
 function configKey(cfg: MdxConfig): string {
   return [
@@ -71,15 +80,49 @@ function configKey(cfg: MdxConfig): string {
     cfg.frontMatter,
     cfg.wikiLinks,
     cfg.wikiLinkFallback,
+    cfg.breaks,
+    cfg.typographer,
+    JSON.stringify(cfg.mathMacros),
   ].join('|');
 }
 
-function createMarkdownIt(cfg: MdxConfig): MarkdownIt {
+/** Punctuation GitHub and VS Code drop from heading ids, so `#fragment` links agree. */
+const SLUG_DROP =
+  /[\]\[!/'"#$%&()*+,./:;<=>?@\\^{|}~`。，、；：？！…—·ˉ¨‘’“”々～‖∶＂＇｀｜〃〔〕〈〉《》「」『』．〖〗【】（）［］｛｝]/g;
+
+function slugify(heading: string): string {
+  return encodeURIComponent(
+    heading
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '-')
+      .replace(SLUG_DROP, '')
+      .replace(/[^\w\-À-￿]/g, '')
+  );
+}
+
+/** Where a local image or video is, and the URL the page loads it from. */
+function localResource(
+  src: string,
+  env: RenderEnv
+): { url: string; source: string } | undefined {
+  const uri = resolveResource(src, env.docUri, env.rootLinks);
+  if (!uri) {
+    return undefined;
+  }
+  const source = uri.toString();
+  env.resources?.set(source, uri);
+  const url = env.webview.asWebviewUri(uri).toString();
+  const version = env.resourceVersion?.(uri);
+  return { url: version === undefined ? url : `${url}?v=${version}`, source };
+}
+
+function createMarkdownIt(cfg: MdxConfig, plugins: MarkdownPlugin[]): MarkdownIt {
   const md = new MarkdownIt({
     html: cfg.allowRawHtml,
     linkify: cfg.linkify !== 'off',
-    breaks: false,
-    typographer: false,
+    breaks: cfg.breaks,
+    typographer: cfg.typographer,
   });
 
   if (cfg.linkify === 'urls') {
@@ -91,8 +134,7 @@ function createMarkdownIt(cfg: MdxConfig): MarkdownIt {
 
   md.use(anchor, {
     level: [1, 2, 3, 4, 5, 6],
-    slugify: (s: string) =>
-      encodeURIComponent(s.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^\w\-À-￿]/g, '')),
+    slugify,
   });
   md.use(footnote);
   md.use(okfCitePlugin);
@@ -161,9 +203,10 @@ function createMarkdownIt(cfg: MdxConfig): MarkdownIt {
     const renderEnv = env as RenderEnv;
     const src = token.attrGet('src');
     if (src) {
-      const resolved = resolveResource(src, renderEnv.docUri, renderEnv.rootLinks);
-      if (resolved) {
-        token.attrSet('src', renderEnv.webview.asWebviewUri(resolved).toString());
+      const local = localResource(src, renderEnv);
+      if (local) {
+        token.attrSet('src', local.url);
+        token.attrSet('data-mdx-src', local.source);
       }
     }
     // markdown-it stores the alt text as inline children rather than an attribute.
@@ -173,14 +216,12 @@ function createMarkdownIt(cfg: MdxConfig): MarkdownIt {
 
   md.renderer.rules.fence = (tokens, idx) => {
     const token = tokens[idx];
-    const info = (token.info || '').trim().split(/\s+/)[0].toLowerCase();
+    const info = fenceLanguage(token.info || '');
     const line = token.attrGet('data-line');
     const lineAttr = line ? ` data-line="${line}"` : '';
 
     if (cfg.mermaid && info === 'mermaid') {
-      return `<pre class="mdx-mermaid"${lineAttr} data-mmd-src="${escapeHtml(token.content)}">${escapeHtml(
-        token.content
-      )}</pre>\n`;
+      return `<pre class="mdx-mermaid"${lineAttr}>${escapeHtml(token.content)}</pre>\n`;
     }
 
     const { html, language } = highlightCode(token.content, info);
@@ -188,18 +229,56 @@ function createMarkdownIt(cfg: MdxConfig): MarkdownIt {
     return `<pre class="mdx-code"${lineAttr}><code class="hljs${languageClass}">${html}</code></pre>\n`;
   };
 
+  const html = (content: string, env: RenderEnv) =>
+    rewriteHtml(content, {
+      resource: (src) => localResource(src, env),
+      link: (href) => {
+        const link = classifyLink(href, env.docUri, env.rootLinks);
+        const attributes: [string, string | undefined][] = [
+          ['data-mdx-link', String(env.linkCount++)],
+          ['data-mdx-kind', link.kind],
+          ['data-mdx-target', link.target?.toString()],
+          ['data-mdx-href', link.href],
+          ['data-mdx-fragment', link.fragment],
+        ];
+        return attributes
+          .filter(([, value]) => value)
+          .map(([name, value]) => ` ${name}="${escapeHtml(value!)}"`)
+          .join('');
+      },
+    });
+  md.renderer.rules.html_block = (tokens, idx, _options, env) => html(tokens[idx].content, env);
+  md.renderer.rules.html_inline = (tokens, idx, _options, env) => html(tokens[idx].content, env);
+
   // KaTeX must be applied last: it wraps whatever `fence` renderer is in place.
   if (cfg.math) {
-    md.use(katexPlugin, { enableBareBlocks: true, enableFencedBlocks: true });
+    md.use(katexPlugin, {
+      enableBareBlocks: true,
+      enableFencedBlocks: true,
+      // Copied for each formula: KaTeX writes `\gdef` definitions into this object, and
+      // they must not carry over into other documents.
+      get macros() {
+        return { ...cfg.mathMacros };
+      },
+    });
   }
 
-  return md;
+  // Other extensions' plugins wrap what is there, as they do in the built-in preview.
+  let extended = md;
+  for (const plugin of plugins) {
+    try {
+      extended = plugin(extended) ?? extended;
+    } catch (error) {
+      log.warn('a contributed Markdown plugin failed and is skipped', error);
+    }
+  }
+  return extended;
 }
 
-function getMarkdownIt(cfg: MdxConfig): MarkdownIt {
+function getMarkdownIt(cfg: MdxConfig, plugins = NO_PLUGINS): MarkdownIt {
   const key = configKey(cfg);
-  if (!cached || cached.key !== key) {
-    cached = { key, md: createMarkdownIt(cfg) };
+  if (!cached || cached.key !== key || cached.plugins !== plugins) {
+    cached = { key, plugins, md: createMarkdownIt(cfg, plugins) };
   }
   return cached.md;
 }
@@ -207,7 +286,7 @@ function getMarkdownIt(cfg: MdxConfig): MarkdownIt {
 export function renderMarkdown(text: string, cfg: MdxConfig, context: RenderContext): string {
   const { prepared } = context;
   const warned = new Set<string>();
-  const env: RenderEnv = {
+  const newEnv = (): RenderEnv => ({
     ...context,
     linkCount: 0,
     okfWarn: (message: string) => {
@@ -220,8 +299,18 @@ export function renderMarkdown(text: string, cfg: MdxConfig, context: RenderCont
     rootLinks: prepared
       ? { bundleRoot: prepared.roots.bundleRoot, exists: prepared.exists }
       : undefined,
-  };
-  const html = getMarkdownIt(cfg).render(text, env);
+  });
+  let html: string;
+  try {
+    html = getMarkdownIt(cfg, context.plugins).render(text, newEnv());
+  } catch (error) {
+    if (!context.plugins?.length) {
+      throw error;
+    }
+    // Someone else's plugin must not cost the reader the page.
+    log.warn(`${context.docUri.path}: rendering again without contributed plugins`, error);
+    html = createMarkdownIt(cfg, NO_PLUGINS).render(text, newEnv());
+  }
   // markdown-it-task-lists emits `checked=""type="checkbox"` without a separating
   // space. Parsers recover from it, but there is no reason to ship invalid markup.
   return html.replace(/checked=""type=/g, 'checked="" type=');

@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 
-const decoder = new TextDecoder('utf-8');
+const utf8 = new TextDecoder('utf-8');
 
 /**
  * The text to preview for `uri`.
@@ -17,5 +17,20 @@ export async function readDocumentText(uri: vscode.Uri): Promise<string> {
   if (open) {
     return open.getText();
   }
-  return decoder.decode(await vscode.workspace.fs.readFile(uri));
+  return decode(uri, await vscode.workspace.fs.readFile(uri));
+}
+
+type Decode = (content: Uint8Array, options: { uri: vscode.Uri }) => PromiseLike<string>;
+
+/** Honour `files.encoding` (Shift_JIS, say) where VS Code can decode for us: 1.100 on. */
+async function decode(uri: vscode.Uri, bytes: Uint8Array): Promise<string> {
+  const native = (vscode.workspace as { decode?: Decode }).decode;
+  if (native) {
+    try {
+      return await native(bytes, { uri });
+    } catch {
+      // Not text in that encoding; UTF-8 shows more than an error page would.
+    }
+  }
+  return utf8.decode(bytes);
 }

@@ -79,6 +79,24 @@ export function resolveRelative(
   });
 }
 
+/**
+ * The place a `file.ts#L10`, `#L10-L20` or `#10,5` fragment points at, zero-based, or
+ * undefined when the fragment is not a line reference.
+ */
+export function parseLineFragment(
+  fragment: string | undefined
+): { line: number; column: number; endLine: number; endColumn: number } | undefined {
+  const match = /^L?(\d+)(?:,(\d+))?(?:-L?(\d+)(?:,(\d+))?)?$/i.exec(fragment ?? '');
+  if (!match) {
+    return undefined;
+  }
+  const at = (value: string | undefined, fallback: number) =>
+    value === undefined ? fallback : Math.max(0, Number(value) - 1);
+  const line = at(match[1], 0);
+  const column = at(match[2], 0);
+  return { line, column, endLine: at(match[3], line), endColumn: at(match[4], column) };
+}
+
 /** Decide what clicking a link in the preview should do. */
 export function classifyLink(
   href: string,

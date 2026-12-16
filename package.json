@@ -88,6 +88,16 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "knowledgeWalk.copyImage",
+        "title": "Copy Image",
+        "category": "KnowledgeWalk"
+      },
+      {
+        "command": "knowledgeWalk.openImage",
+        "title": "Open Image",
+        "category": "KnowledgeWalk"
+      },
+      {
         "command": "knowledgeWalk.showLog",
         "title": "Show Log",
         "category": "KnowledgeWalk",
@@ -151,6 +161,16 @@
           "command": "knowledgeWalk.refresh",
           "group": "2_nav@3",
           "when": "webviewId == 'knowledgeWalk.preview'"
+        },
+        {
+          "command": "knowledgeWalk.copyImage",
+          "group": "0_image@1",
+          "when": "webviewId == 'knowledgeWalk.preview' && (webviewSection == 'image' || webviewSection == 'localImage')"
+        },
+        {
+          "command": "knowledgeWalk.openImage",
+          "group": "0_image@2",
+          "when": "webviewId == 'knowledgeWalk.preview' && webviewSection == 'localImage'"
         }
       ],
       "commandPalette": [
@@ -177,6 +197,14 @@
         {
           "command": "knowledgeWalk.showPreviewToSide",
           "when": "editorLangId == markdown"
+        },
+        {
+          "command": "knowledgeWalk.copyImage",
+          "when": "false"
+        },
+        {
+          "command": "knowledgeWalk.openImage",
+          "when": "false"
         }
       ]
     },
@@ -190,6 +218,24 @@
         "command": "knowledgeWalk.goForward",
         "key": "alt+right",
         "when": "activeWebviewPanelId == 'knowledgeWalk.preview'"
+      },
+      {
+        "command": "knowledgeWalk.showPreview",
+        "key": "ctrl+shift+v",
+        "mac": "cmd+shift+v",
+        "when": "editorFocus && editorLangId == markdown && !notebookEditorFocused"
+      },
+      {
+        "command": "knowledgeWalk.switchToEditor",
+        "key": "ctrl+shift+v",
+        "mac": "cmd+shift+v",
+        "when": "activeWebviewPanelId == 'knowledgeWalk.preview' && !terminalFocus"
+      },
+      {
+        "command": "knowledgeWalk.showPreviewToSide",
+        "key": "ctrl+k v",
+        "mac": "cmd+k v",
+        "when": "editorFocus && editorLangId == markdown && !notebookEditorFocused"
       }
     ],
     "configuration": {
@@ -226,9 +272,14 @@
           "enumDescriptions": [
             "Never turn plain text into links.",
             "Only text with an explicit scheme, such as https://example.com.",
-            "Also bare domain-like text \u2014 this mistakes filenames such as build.py for hostnames."
+            "Also bare domain-like text — this mistakes filenames such as build.py for hostnames."
           ],
           "description": "Which plain text in a document is turned into links."
+        },
+        "knowledgeWalk.markdownExtensions": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Use the Markdown plugins and preview styles that other installed extensions contribute to VS Code's Markdown preview. Scripts they contribute are not run."
         },
         "knowledgeWalk.maxHistoryLength": {
           "type": "number",
@@ -711,10 +762,10 @@
           ],
           "default": "unique",
           "enumDescriptions": [
-            "Look across the whole workspace when a name is not in the document\u2019s own wiki, and accept the match only if exactly one file has that name.",
-            "Never resolve a name outside the document\u2019s own wiki."
+            "Look across the whole workspace when a name is not in the document’s own wiki, and accept the match only if exactly one file has that name.",
+            "Never resolve a name outside the document’s own wiki."
           ],
-          "markdownDescription": "What to do when a `[[wiki link]]` names a note that is not inside the document\u2019s own wiki \u2014 for instance a project that grew links into a neighbouring wiki later."
+          "markdownDescription": "What to do when a `[[wiki link]]` names a note that is not inside the document’s own wiki — for instance a project that grew links into a neighbouring wiki later."
         }
       }
     },
@@ -749,7 +800,8 @@
     "markdown-it-footnote": "4.0.0",
     "markdown-it-front-matter": "0.2.4",
     "markdown-it-task-lists": "2.1.1",
-    "mermaid": "11.4.1"
+    "mermaid": "11.4.1",
+    "morphdom": "2.7.4"
   },
   "devDependencies": {
     "@types/js-yaml": "4.0.9",

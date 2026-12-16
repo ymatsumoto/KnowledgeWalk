@@ -247,6 +247,23 @@ export const workspace = {
       get<T>(key: string, fallback: T): T {
         return key in settings ? (settings[key] as T) : fallback;
       },
+      inspect<T>(
+        key: string
+      ): { globalValue?: T; workspaceValue?: T; workspaceFolderValue?: T } | undefined {
+        return key in settings ? { globalValue: settings[key] as T } : undefined;
+      },
     };
   },
+};
+
+export interface Extension<T> {
+  readonly id: string;
+  readonly extensionUri: Uri;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly packageJSON: any;
+  activate(): Promise<T>;
+}
+
+export const extensions = {
+  all: [] as Extension<unknown>[],
 };

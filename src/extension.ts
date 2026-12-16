@@ -8,6 +8,8 @@ import { registerCommands } from './commands';
 import { registerWatchers } from './watcher';
 import { EditModeTracker } from './editModeTracker';
 import { registerReclaim } from './reclaim';
+import { registerScrollSync } from './scrollSync';
+import { resetMarkdownPlugins } from './markdownExtensions';
 import { WikiLinkIndex } from './wikiIndex';
 import { OkfService } from './okf/service';
 import { resetRenderer } from './renderer/markdown';
@@ -49,16 +51,23 @@ export function activate(context: vscode.ExtensionContext): KnowledgeWalkApi {
     }),
 
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('knowledgeWalk')) {
+      if (event.affectsConfiguration('knowledgeWalk') || event.affectsConfiguration('markdown')) {
         resetRenderer();
         manager.refreshAll();
       }
+    }),
+
+    vscode.extensions.onDidChange(() => {
+      resetMarkdownPlugins();
+      resetRenderer();
+      manager.refreshAll();
     })
   );
 
   registerCommands(context, manager, editing);
   registerWatchers(context, manager);
   registerReclaim(context, manager, editing);
+  registerScrollSync(context, manager);
 
   // The Markdown pipeline is loaded on demand so activation stays cheap, but the first
   // preview should not pay for it either. Warm it once the window has settled.

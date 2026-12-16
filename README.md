@@ -68,8 +68,14 @@ who checked it — into a card you can take in at a glance.
 
 GitHub-flavoured tables, task lists and footnotes; syntax highlighting; Mermaid diagrams;
 KaTeX math; dates shown as written, without time-zone shifts. The page follows your colour
-theme, <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>F</kbd> finds in it, and it re-renders as the
-file changes — including while an agent is still writing it.
+theme, <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>F</kbd> finds in it, and it updates in place as the
+file changes — including while an agent is still writing it — without losing your place.
+
+Beside an editor (<kbd>Ctrl</kbd>+<kbd>K</kbd> <kbd>V</kbd>) the two scroll together.
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> switches between editor and preview. VS Code's own
+`markdown.styles`, `markdown.math.macros` and most `markdown.preview.*` settings (fonts, line
+breaks, scroll sync) apply here too, and so do Markdown plugins from other extensions,
+except for scripts they would run in the page.
 
 ## Getting started
 
@@ -110,6 +116,7 @@ file changes — including while an agent is still writing it.
 | `knowledgeWalk.wikiRootMarkers` | `[".obsidian"]` | Files or directories that mark a wiki root. |
 | `knowledgeWalk.wikiLinkFallback` | `unique` | `unique` resolves a name outside the wiki when exactly one file matches; `none` keeps wikis hermetic. |
 | `knowledgeWalk.linkify` | `urls` | `urls` (text with a scheme), `all` (also bare hostnames) or `off`. |
+| `knowledgeWalk.markdownExtensions` | `true` | Use the Markdown plugins and preview styles other extensions contribute. Their scripts are not run. |
 | `knowledgeWalk.retainHiddenPreviews` | `true` | Keep hidden previews loaded so returning to a tab is instant. Off trades memory for a re-render. |
 | `knowledgeWalk.reclaimTextEditors` | `true` | Turn a Markdown file that landed in a plain text editor into a preview. Files opened with **Open in Editor** are left alone. |
 | `knowledgeWalk.maxHistoryLength` | `50` | Entries kept per tab. |

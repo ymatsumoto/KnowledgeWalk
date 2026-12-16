@@ -46,6 +46,13 @@ const CONFIG: MdxConfig = {
   wikiLinkFallback: 'unique',
   reclaimTextEditors: true,
   retainHiddenPreviews: true,
+  markdownExtensions: true,
+  breaks: false,
+  typographer: false,
+  mathMacros: {},
+  font: {},
+  styles: [],
+  wordWrap: false,
 };
 
 async function render(rel: string): Promise<string> {

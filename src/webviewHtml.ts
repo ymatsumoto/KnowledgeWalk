@@ -40,9 +40,11 @@ export function buildPreviewHtml(
   const csp = [
     `default-src 'none'`,
     `img-src ${webview.cspSource} https: data:`,
-    `font-src ${webview.cspSource}`,
+    `media-src ${webview.cspSource} https: data:`,
+    `font-src ${webview.cspSource} https: data:`,
     // Mermaid injects <style> elements at runtime, and KaTeX emits inline styles.
-    `style-src ${webview.cspSource} 'unsafe-inline'`,
+    // https: is for `markdown.styles`, which may name a URL.
+    `style-src ${webview.cspSource} https: 'unsafe-inline'`,
     `script-src 'nonce-${n}'`,
   ].join('; ');
 
@@ -63,8 +65,8 @@ export function buildPreviewHtml(
 <style>${inlineStyle(extensionUri, 'preview.css')}
 ${inlineStyle(extensionUri, 'highlight.css')}</style>
 </head>
-<body data-vscode-context='{"webviewSection":"body","preventDefaultContextMenuItems":false}'>
-<main id="mdx-content" class="mdx-body"></main>
+<body class="vscode-body" data-vscode-context='{"webviewSection":"body","preventDefaultContextMenuItems":false}'>
+<main id="mdx-content" class="mdx-body markdown-body" dir="auto"></main>
 <script nonce="${n}">window.MDX_BOOTSTRAP = ${JSON.stringify(bootstrap)};</script>
 <script nonce="${n}" src="${asset('dist', 'webview.js')}"></script>
 </body>

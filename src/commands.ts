@@ -54,6 +54,18 @@ export function registerCommands(
   register('knowledgeWalk.refresh', () => manager.active?.refresh());
   register('knowledgeWalk.switchToEditor', () => manager.active?.switchToEditor());
 
+  // Both are invoked from the page's context menu, with the image's data-vscode-context.
+  register('knowledgeWalk.copyImage', (context?: { mdxImage?: number }) => {
+    if (typeof context?.mdxImage === 'number') {
+      manager.active?.send({ type: 'copyImage', index: context.mdxImage });
+    }
+  });
+  register('knowledgeWalk.openImage', (context?: { mdxImageUri?: string }) => {
+    if (context?.mdxImageUri) {
+      void vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(context.mdxImageUri));
+    }
+  });
+
   register('knowledgeWalk.showLog', () => showLog());
 
   register('knowledgeWalk.showPreview', async (argument?: vscode.Uri) => {

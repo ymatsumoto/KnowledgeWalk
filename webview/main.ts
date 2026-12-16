@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify';
+import morphdom from 'morphdom';
 import type { FromWebview, NavMode, ToWebview, WebviewConfig, PreviewState } from '../src/protocol';
 
 declare function acquireVsCodeApi(): {
@@ -146,10 +147,129 @@ function updateContextMenu(): void {
   });
 }
 
-async function render(message: Extract<ToWebview, { type: 'render' }>): Promise<void> {
+type RenderMessage = Extract<ToWebview, { type: 'render' }>;
+
+/**
+ * Pair up the top-level blocks two versions of a page have in common. Left to itself
+ * morphdom matches children by position, so a paragraph added at the top would rebuild
+ * every image and diagram below it.
+ */
+function pairBlocks(before: Element, after: Element): Map<Node, string> {
+  const label = (parent: Element) => {
+    const seen = new Map<string, number>();
+    const labelled = new Map<string, Element>();
+    for (const child of Array.from(parent.children)) {
+      if (child.id) {
+        continue; // Headings: morphdom pairs these by id.
+      }
+      const images = Array.from(child.querySelectorAll('img'), (image) => image.dataset.mdxSrc ?? image.src);
+      const text =
+        child instanceof HTMLDetailsElement
+          ? child.querySelector('summary')?.textContent
+          : ((child as HTMLElement).dataset.mmdSrc ?? child.textContent);
+      const key = [child.tagName, child.className.replace(/ ?mdx-active-line/, ''), text, ...images].join('\n');
+      const count = seen.get(key) ?? 0;
+      seen.set(key, count + 1);
+      labelled.set(`${key}\n#${count}`, child);
+    }
+    return labelled;
+  };
+  const keys = new Map<Node, string>();
+  const old = label(before);
+  for (const [key, element] of label(after)) {
+    const match = old.get(key);
+    if (match) {
+      keys.set(match, key);
+      keys.set(element, key);
+    }
+  }
+  return keys;
+}
+
+/**
+ * Change the page into `html` in place, touching only what differs. Unlike replacing it,
+ * this keeps images from reloading, diagrams from being drawn again, and the reader's
+ * selection and folds as they are.
+ */
+function morphContent(html: string): void {
+  const next = document.createElement('main');
+  next.innerHTML = html;
+  keepMermaidSources(next);
+  const keys = pairBlocks(content, next);
+  morphdom(content, next, {
+    childrenOnly: true,
+    getNodeKey: (node) => keys.get(node) ?? (node as Element).id,
+    onBeforeElUpdated(from, to) {
+      if (from.isEqualNode(to)) {
+        return false;
+      }
+      if (from instanceof HTMLDetailsElement && to instanceof HTMLDetailsElement) {
+        to.open = from.open;
+      }
+      const source = from.dataset?.mmdSrc;
+      if (source !== undefined && source === to.dataset?.mmdSrc && from.dataset.processed) {
+        // Already a diagram of this very source; only its place in the file can differ.
+        from.dataset.line = to.dataset.line ?? '';
+        return false;
+      }
+      return true;
+    },
+  });
+  recordFolds();
+}
+
+/** Attach the settings that are applied through the page's own styles. */
+function applyConfig(): void {
+  const root = document.documentElement.style;
+  const set = (name: string, value: string | undefined) =>
+    value === undefined ? root.removeProperty(name) : root.setProperty(name, value);
+  set('--mdx-font-family', config.font.family);
+  set('--mdx-font-size', config.font.size === undefined ? undefined : `${config.font.size}px`);
+  set(
+    '--mdx-line-height',
+    config.font.lineHeight === undefined ? undefined : String(config.font.lineHeight)
+  );
+  document.body.classList.toggle('mdx-word-wrap', config.wordWrap);
+
+  const links = Array.from(document.head.querySelectorAll<HTMLLinkElement>('link[data-mdx-style]'));
+  if (links.map((link) => link.dataset.mdxStyle).join('\n') === config.styles.join('\n')) {
+    return;
+  }
+  links.forEach((link) => link.remove());
+  for (const href of config.styles) {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = href;
+    link.dataset.mdxStyle = href;
+    document.head.appendChild(link);
+  }
+}
+
+/** Tell the context menu which image it was opened on. */
+function labelImages(): void {
+  Array.from(content.querySelectorAll('img')).forEach((image, index) => {
+    const source = image.dataset.mdxSrc;
+    image.dataset.vscodeContext = JSON.stringify({
+      webviewSection: source ? 'localImage' : 'image',
+      mdxImage: index,
+      mdxImageUri: source,
+    });
+  });
+}
+
+/** A navigation whose landing place is not final yet, because the page still moves. */
+let landing: RenderMessage | undefined;
+
+async function render(message: RenderMessage): Promise<void> {
   const token = ++renderToken;
   peek.reset();
   config = message.config;
+  applyConfig();
+  const inPlace = message.mode === 'refresh' && !isFirstRender && currentUri === message.uri;
+  // A file that changes just after it was opened still has to land on the heading or
+  // link the reader asked for.
+  const aim = inPlace ? (landing ?? message) : message;
+  const passage = inPlace ? capturePassage() : undefined;
   currentUri = message.uri;
   currentMode = message.mode;
   canGoBack = message.canGoBack;
@@ -157,8 +277,19 @@ async function render(message: Extract<ToWebview, { type: 'render' }>): Promise<
   updateContextMenu();
 
   const previousScroll = isFirstRender ? (persisted?.scrollTop ?? 0) : window.scrollY;
-  content.innerHTML = sanitize(message.html);
-  restoreFolds();
+  const html = sanitize(message.html);
+  quietScroll();
+  if (inPlace) {
+    morphContent(html);
+  } else {
+    content.innerHTML = html;
+    keepMermaidSources(content);
+    restoreFolds();
+    markedLine = undefined;
+  }
+  labelImages();
+  applyMark();
+  linePositions = undefined;
   if (message.mode === 'back' && typeof message.linkId === 'number') {
     // The link followed out of this page may sit inside a fold; it has to be open for
     // the link to have a position at all.
@@ -170,13 +301,66 @@ async function render(message: Extract<ToWebview, { type: 'render' }>): Promise<
   ensureKatexStyles();
   persist(message.state);
   isFirstRender = false;
+  landing = aim.mode === 'refresh' ? undefined : aim;
 
   await renderMermaid(token);
   if (token !== renderToken) {
     return;
   }
 
-  settleScroll(token, message, () => resolveScrollTarget(message, previousScroll));
+  settleScroll(token, message, () => resolveScrollTarget(aim, previousScroll, passage));
+}
+
+// --------------------------------------------------------- reading position
+
+/** Blocks that were on screen before an update, and how far down the window each was. */
+type Passage = { key: string; index: number; top: number }[];
+
+function sourceBlocks(): HTMLElement[] {
+  return Array.from(content.querySelectorAll<HTMLElement>('[data-line]'));
+}
+
+function passageKey(block: HTMLElement): string {
+  return `${block.tagName} ${block.dataset.mmdSrc ?? block.textContent ?? ''}`;
+}
+
+/**
+ * Remember what the reader has in front of them by its text, since an edit above it
+ * changes both its offset and its line number. At the top of the page there is nothing
+ * to hold on to: new text there should simply show.
+ */
+function capturePassage(): Passage | undefined {
+  if (window.scrollY <= 0) {
+    return undefined;
+  }
+  const passage: Passage = [];
+  sourceBlocks().some((block, index) => {
+    const rect = block.getBoundingClientRect();
+    if (rect.height > 0 && rect.bottom > 0) {
+      passage.push({ key: passageKey(block), index, top: rect.top });
+    }
+    return passage.length >= 12;
+  });
+  return passage;
+}
+
+/** The scroll offset that puts a remembered passage back where it was in the window. */
+function restorePassage(passage: Passage): number | undefined {
+  const blocks = sourceBlocks();
+  const keys = blocks.map(passageKey);
+  for (const { key, index, top } of passage) {
+    // Text that occurs more than once: the occurrence nearest to where it was.
+    let nearest = -1;
+    keys.forEach((candidate, i) => {
+      if (candidate === key && (nearest < 0 || Math.abs(i - index) < Math.abs(nearest - index))) {
+        nearest = i;
+      }
+    });
+    if (nearest >= 0) {
+      return Math.max(0, blocks[nearest].getBoundingClientRect().top + window.scrollY - top);
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -189,7 +373,8 @@ async function render(message: Extract<ToWebview, { type: 'render' }>): Promise<
  */
 function resolveScrollTarget(
   message: Extract<ToWebview, { type: 'render' }>,
-  previousScroll: number
+  previousScroll: number,
+  passage?: Passage
 ): { top: number; anchored: boolean } {
   if (typeof message.line === 'number') {
     const block = blockForLine(message.line);
@@ -198,7 +383,8 @@ function resolveScrollTarget(
     }
   }
   if (message.mode === 'refresh') {
-    return { top: previousScroll, anchored: true };
+    const top = passage && restorePassage(passage);
+    return { top: top ?? previousScroll, anchored: true };
   }
   if (message.mode === 'back' && typeof message.linkId === 'number') {
     const link = content.querySelector(`[data-mdx-link="${message.linkId}"]`);
@@ -212,6 +398,11 @@ function resolveScrollTarget(
     const anchor = findAnchor(message.fragment);
     if (anchor) {
       return { top: offsetTopOf(anchor), anchored: true };
+    }
+    const line = /^L(\d+)/i.exec(message.fragment);
+    const block = line && blockForLine(Number(line[1]) - 1);
+    if (block) {
+      return { top: offsetTopOf(block), anchored: true };
     }
   }
   // Forward always goes to the top by design; anything else reaching here was asked to
@@ -291,6 +482,110 @@ function reportPosition(): void {
   }, 120);
 }
 
+// ------------------------------------------------------------- scroll sync
+
+/** Until when scroll events are our own doing rather than the reader's. */
+let quietUntil = 0;
+function quietScroll(): void {
+  quietUntil = Date.now() + 150;
+}
+
+function scrollPageTo(top: number): void {
+  quietScroll();
+  window.scrollTo(0, top);
+}
+
+/**
+ * The document's blocks in source order, for turning offsets into lines and back.
+ * Footnotes are left out: they are drawn at the end of the page wherever they were
+ * written, and would make the mapping run backwards.
+ */
+let linePositions: { line: number; element: HTMLElement }[] | undefined;
+function linesOnPage(): { line: number; element: HTMLElement }[] {
+  if (!linePositions) {
+    linePositions = [];
+    let last = -1;
+    for (const element of sourceBlocks()) {
+      const line = Number(element.dataset.line);
+      if (Number.isFinite(line) && line > last && !element.closest('.footnotes')) {
+        linePositions.push({ line, element });
+        last = line;
+      }
+    }
+  }
+  return linePositions.filter(({ element }) => isRendered(element));
+}
+
+const pageTop = (element: Element) => element.getBoundingClientRect().top + window.scrollY;
+
+/** The offset of a fractional source line, between the blocks around it. */
+function offsetOfLine(line: number): number {
+  const blocks = linesOnPage();
+  const next = blocks.findIndex((block) => block.line > line);
+  const index = (next < 0 ? blocks.length : next) - 1;
+  if (line <= 0 || index < 0) {
+    return 0;
+  }
+  const from = blocks[index];
+  const start = pageTop(from.element);
+  if (next < 0) {
+    return start + Math.min(1, line - from.line) * from.element.getBoundingClientRect().height;
+  }
+  const progress = (line - from.line) / (blocks[next].line - from.line);
+  return start + progress * (pageTop(blocks[next].element) - start);
+}
+
+/** The fractional source line at an offset; the inverse of offsetOfLine. */
+function lineAtOffset(offset: number): number | undefined {
+  const blocks = linesOnPage();
+  if (blocks.length === 0) {
+    return undefined;
+  }
+  let index = -1;
+  for (let i = 0; i < blocks.length && pageTop(blocks[i].element) <= offset; i++) {
+    index = i;
+  }
+  if (index < 0) {
+    return 0;
+  }
+  const from = blocks[index];
+  const start = pageTop(from.element);
+  const to = blocks[index + 1];
+  if (!to) {
+    const { height } = from.element.getBoundingClientRect();
+    return from.line + (height > 0 ? Math.min(1, (offset - start) / height) : 0);
+  }
+  const span = pageTop(to.element) - start;
+  return from.line + (span > 0 ? (offset - start) / span : 0) * (to.line - from.line);
+}
+
+let syncTimer = 0;
+window.addEventListener(
+  'scroll',
+  () => {
+    if (syncTimer || Date.now() < quietUntil) {
+      return;
+    }
+    syncTimer = window.setTimeout(() => {
+      syncTimer = 0;
+      const line = window.scrollY <= 0 ? 0 : lineAtOffset(window.scrollY);
+      if (line !== undefined && Date.now() >= quietUntil) {
+        post({ type: 'scrolled', uri: currentUri, line });
+      }
+    }, 50);
+  },
+  { passive: true }
+);
+
+let markedLine: number | undefined;
+/** Mark the block the editor's cursor is in. */
+function applyMark(): void {
+  content.querySelector('.mdx-active-line')?.classList.remove('mdx-active-line');
+  if (markedLine !== undefined) {
+    blockForLine(markedLine)?.classList.add('mdx-active-line');
+  }
+}
+
 window.addEventListener('scroll', reportPosition, { passive: true });
 document.addEventListener('selectionchange', reportPosition);
 
@@ -318,6 +613,7 @@ function centerOf(element: Element): number {
  * leave a one-shot scroll pointing at the wrong content. Re-apply the target until the
  * layout stops moving, and give up the moment the reader scrolls themselves.
  */
+let cancelSettling: (() => void) | undefined;
 function settleScroll(
   token: number,
   message: { uri: string; mode: NavMode },
@@ -326,7 +622,11 @@ function settleScroll(
   let cancelled = false;
   const cancel = () => {
     cancelled = true;
+    if (token === renderToken) {
+      landing = undefined;
+    }
   };
+  cancelSettling = cancel;
   const events: (keyof WindowEventMap)[] = ['wheel', 'touchstart', 'keydown', 'mousedown'];
   for (const name of events) {
     window.addEventListener(name, cancel, { passive: true, once: true });
@@ -339,7 +639,7 @@ function settleScroll(
     }
     const target = computeTarget();
     anchored = target.anchored;
-    window.scrollTo(0, target.top);
+    scrollPageTo(target.top);
   };
 
   const report = (final: boolean) => {
@@ -375,7 +675,7 @@ function settleScroll(
     }
     report(true);
     reportPosition();
-    cancelled = true;
+    cancel();
   }, 1200);
 }
 
@@ -437,8 +737,20 @@ function loadMermaid(): Promise<any> {
 function isDarkTheme(): boolean {
   return (
     document.body.classList.contains('vscode-dark') ||
-    document.body.classList.contains('vscode-high-contrast')
+    (document.body.classList.contains('vscode-high-contrast') &&
+      !document.body.classList.contains('vscode-high-contrast-light'))
   );
+}
+
+/**
+ * Keep each diagram's source next to it, since drawing replaces the text. It is taken
+ * from the text here rather than sent as an attribute: DOMPurify drops attributes that
+ * contain `-->`, which is to say those of most flowcharts.
+ */
+function keepMermaidSources(root: Element): void {
+  for (const block of Array.from(root.querySelectorAll<HTMLElement>('pre.mdx-mermaid'))) {
+    block.dataset.mmdSrc = block.textContent ?? '';
+  }
 }
 
 /** Put the diagram source back so a processed block can be drawn again. */
@@ -456,7 +768,7 @@ async function renderMermaid(token: number): Promise<void> {
   if (!config.mermaid) {
     return;
   }
-  const blocks = Array.from(content.querySelectorAll<HTMLElement>('pre.mdx-mermaid'));
+  const blocks = Array.from(content.querySelectorAll<HTMLElement>('pre.mdx-mermaid:not([data-processed])'));
   if (blocks.length === 0) {
     return;
   }
@@ -531,6 +843,7 @@ content.addEventListener('click', (event) => {
       event.preventDefault();
       const target = findAnchor(href.slice(1));
       if (target) {
+        unfoldAround(target);
         window.scrollTo(0, offsetTopOf(target));
         // A citation lands on one line of the card's source list; make it findable.
         if (anchor.dataset.mdxCite) {
@@ -560,6 +873,28 @@ document.addEventListener('dblclick', (event) => {
   const line = block ? Number(block.dataset.line) : undefined;
   post({ type: 'switchToEditor', line: Number.isFinite(line) ? line : undefined });
 });
+
+async function copyImage(image: HTMLImageElement): Promise<void> {
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    canvas.getContext('2d')?.drawImage(image, 0, 0);
+    const png = new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('no image data'))), 'image/png')
+    );
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+  } catch {
+    // An image from another origin cannot be read back; the browser can still copy it.
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNode(image);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    document.execCommand('copy');
+    selection?.removeAllRanges();
+  }
+}
 
 // ------------------------------------------------------------- link peek
 
@@ -710,6 +1045,18 @@ window.addEventListener('message', (event: MessageEvent<ToWebview>) => {
     void render(message);
   } else if (message.type === 'config') {
     config = message.config;
+    applyConfig();
+  } else if (message.type === 'syncLine') {
+    cancelSettling?.();
+    scrollPageTo(offsetOfLine(message.line));
+  } else if (message.type === 'markLine') {
+    markedLine = message.line;
+    applyMark();
+  } else if (message.type === 'copyImage') {
+    const image = content.querySelectorAll('img')[message.index];
+    if (image) {
+      void copyImage(image);
+    }
   } else if (message.type === 'peekResult') {
     peek.answer(message);
   } else if (message.type === 'revealLine') {
