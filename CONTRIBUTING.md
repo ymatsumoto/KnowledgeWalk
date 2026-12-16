@@ -27,8 +27,12 @@ contains it.
 
 1. Update `CHANGELOG.md` and the `version` in `package.json`.
 2. `npm run test:all`.
-3. Visual Studio Marketplace: `npx vsce publish` (needs a publisher and a personal access
-   token, `vsce login <publisher>`).
+3. Commit, then tag and push: `git tag -a v<version> -m "KnowledgeWalk <version>"` and
+   `git push origin main v<version>`. The tag starts
+   [`publish.yml`](.github/workflows/publish.yml), which builds, tests and publishes to the
+   Visual Studio Marketplace through Trusted Publishing; no token is involved. To publish an
+   existing tag, or only try the build, run it by hand:
+   `gh workflow run publish.yml -f tag=v<version> -f dry_run=true`.
 4. Open VSX, for VSCodium, Gitpod and other editors that do not read the Marketplace:
    `npx ovsx publish knowledgewalk-<version>.vsix -p <token>`.
 
