@@ -825,6 +825,7 @@ content.addEventListener('auxclick', (event) => {
   const anchor = (event.target as HTMLElement | null)?.closest('a');
   if (anchor?.dataset.mdxKind) {
     event.preventDefault();
+    event.stopPropagation();
     followAnchor(anchor as HTMLAnchorElement, true);
   }
 });
@@ -841,6 +842,7 @@ content.addEventListener('click', (event) => {
     const href = anchor.getAttribute('href') ?? '';
     if (href.startsWith('#')) {
       event.preventDefault();
+      event.stopPropagation();
       const target = findAnchor(href.slice(1));
       if (target) {
         unfoldAround(target);
@@ -856,6 +858,12 @@ content.addEventListener('click', (event) => {
   }
 
   event.preventDefault();
+  // VS Code's own webview code watches the window for link clicks too, and opens what the
+  // href resolves to whether or not the click was handled. In a desktop window that is a
+  // vscode-webview: URL it ignores; in VS Code for the Web it is an https: URL on the
+  // webview's server, opened in a new browser tab that says "The requested content does
+  // not exist". The link is ours: keep the click from reaching it.
+  event.stopPropagation();
   followAnchor(anchor as HTMLAnchorElement, event.ctrlKey || event.metaKey);
 });
 
