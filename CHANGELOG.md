@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- Clicking a file whose preview is already open no longer opens a second preview after a
+  window reload or an extension update. VS Code hands a preview tab back only once it is
+  shown, so a preview hidden behind another tab went unnoticed; it is now found and
+  shown, and a tab left dead by an extension restart is replaced in place.
+
 ## 0.5.0
 
 Catching up with VS Code's built-in Markdown preview:
