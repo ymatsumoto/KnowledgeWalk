@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2
+
+- In VS Code for the Web (a tunnel, vscode.dev, `code serve-web`), clicking a link in a
+  preview no longer also opens a browser tab saying "The requested content does not
+  exist". The same happened with <kbd>Ctrl</kbd>+click.
+
 ## 0.5.1
 
 - Clicking a file whose preview is already open no longer opens a second preview after a
