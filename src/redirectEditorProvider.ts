@@ -32,9 +32,14 @@ export class RedirectEditorProvider implements vscode.CustomReadonlyEditorProvid
 
     // Open the real preview first: it lands immediately to the right of the relay tab,
     // so closing the relay leaves the preview in the slot the user clicked into.
-    this.manager.open(document.uri, column);
+    const opened = this.manager.open(document.uri, column);
     // Not awaited: resolveCustomEditor should return as soon as the hand-off is started.
-    void this.closeRelayTab(document.uri, webviewPanel);
+    const close = () => this.closeRelayTab(document.uri, webviewPanel);
+    if (opened instanceof Promise) {
+      void opened.finally(close);
+    } else {
+      void close();
+    }
   }
 
   private async closeRelayTab(uri: vscode.Uri, panel: vscode.WebviewPanel): Promise<void> {

@@ -208,3 +208,18 @@ test('an absolute file link with a fragment carries the fragment', async () => {
   await waitFor('index.md', () => getApi().previews[0]?.uri.endsWith('/index.md'));
   await waitFor(`one tab (${describeTabs()})`, () => allTabs().length === 1);
 });
+
+test('opening a file twice at once leaves one tab', async () => {
+  await closeEverything();
+  // The reader's click and the reclaim safety net can ask for the same file together.
+  getApi().openPreview(sample('guide.md'));
+  getApi().openPreview(sample('guide.md'));
+  await vscode.commands.executeCommand('vscode.open', sample('guide.md'));
+  await waitFor('the preview', () => getApi().activePreview?.isReady, 15000);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(
+    allTabs().filter((tab) => tab.label === 'guide.md').length,
+    1,
+    `one tab for one file: ${describeTabs()}`
+  );
+});

@@ -75,6 +75,7 @@ export class PreviewPanel {
   private lastNav: { at: number; source: NavSource } | undefined;
   private lastNavigationAt = 0;
   private lastTitle = '';
+  private lastColumn: vscode.ViewColumn | undefined;
   private lastScroll:
     | { mode: NavMode; scrollTop: number; anchored: boolean; final: boolean; at: number }
     | undefined;
@@ -108,6 +109,7 @@ export class PreviewPanel {
     history: NavigationHistory
   ) {
     this.history = history;
+    this.lastColumn = panel.viewColumn;
     this.panel.webview.options = {
       enableScripts: true,
       localResourceRoots: this.resourceRoots(this.currentUri),
@@ -125,7 +127,10 @@ export class PreviewPanel {
     );
     this.panel.onDidDispose(() => this.dispose(), undefined, this.disposables);
     this.panel.onDidChangeViewState(
-      () => this.onDidChangeStateEmitter.fire(),
+      () => {
+        this.lastColumn = this.panel.viewColumn;
+        this.onDidChangeStateEmitter.fire();
+      },
       undefined,
       this.disposables
     );
@@ -198,6 +203,15 @@ export class PreviewPanel {
 
   get isActive(): boolean {
     return this.panel.active;
+  }
+
+  get title(): string {
+    return this.lastTitle;
+  }
+
+  /** Where the panel was last seen; still answers once the panel is disposed. */
+  get viewColumn(): vscode.ViewColumn | undefined {
+    return this.lastColumn;
   }
 
   get isVisible(): boolean {

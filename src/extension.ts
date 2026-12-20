@@ -85,7 +85,7 @@ export function activate(context: vscode.ExtensionContext): KnowledgeWalkApi {
       return renderErrorCount();
     },
     openPreview: (uri, column) => {
-      manager.open(uri, column ?? vscode.ViewColumn.Active);
+      void manager.open(uri, column ?? vscode.ViewColumn.Active);
     },
     followLink: (href, linkId, newTab) => manager.active?.followLink(href, linkId, newTab),
     clickRenderedLink: (linkId, newTab) => manager.active?.clickRenderedLink(linkId, newTab) ?? false,

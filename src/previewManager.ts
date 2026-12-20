@@ -1,10 +1,45 @@
 import * as vscode from 'vscode';
+import * as path from 'path';
 import type { PreviewState, ToWebview } from './protocol';
 import { readSyncConfig } from './config';
 import { PreviewPanel, type PreviewHost } from './previewPanel';
 import type { EditModeTracker } from './editModeTracker';
 import type { WikiLinkIndex } from './wikiIndex';
 import type { OkfService } from './okf/service';
+import { log } from './log';
+
+/** How long a tab that was shown is given to come back from VS Code. */
+const REVIVE_MS = 1500;
+
+function isPreviewTab(tab: vscode.Tab): boolean {
+  // VS Code reports a panel's view type with a prefix of its own.
+  return (
+    tab.input instanceof vscode.TabInputWebview &&
+    tab.input.viewType.endsWith(PreviewPanel.viewType)
+  );
+}
+
+const GROUP_ORDINALS = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth'];
+
+/** Make the editor group in `column` the active one; there are commands for eight. */
+async function focusGroup(column: vscode.ViewColumn): Promise<boolean> {
+  if (vscode.window.tabGroups.activeTabGroup.viewColumn === column) {
+    return true;
+  }
+  const ordinal = GROUP_ORDINALS[column - 1];
+  if (!ordinal) {
+    return false;
+  }
+  await vscode.commands.executeCommand(`workbench.action.focus${ordinal}EditorGroup`);
+  return vscode.window.tabGroups.activeTabGroup.viewColumn === column;
+}
+
+async function until(condition: () => boolean, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
 
 /** Long enough for an editor's smooth scrolling to finish. */
 const FOLLOW_MS = 250;
@@ -19,6 +54,14 @@ export class PreviewManager implements vscode.Disposable, PreviewHost {
   private activePanel: PreviewPanel | undefined;
   private lastFocused: PreviewPanel | undefined;
   private readonly disposables: vscode.Disposable[] = [];
+  private readonly opening = new Map<string, Promise<PreviewPanel>>();
+  /**
+   * Previews closed a moment ago, by title and column. Their tabs linger in the tab list
+   * for a short while after the panel is gone, and must not pass for hidden ones.
+   */
+  private readonly closing: { title: string; column?: vscode.ViewColumn; until: number }[] = [];
+  /** Tabs an earlier extension host left behind; see reviveHidden. */
+  private readonly orphans = new WeakSet<vscode.Tab>();
   /** Document -> until when its editor's scrolling is our own doing; see syncEditors. */
   private readonly editorFollows = new Map<string, number>();
 
@@ -57,10 +100,46 @@ export class PreviewManager implements vscode.Disposable, PreviewHost {
     column: vscode.ViewColumn,
     fragment?: string,
     line?: number
-  ): PreviewPanel {
+  ): PreviewPanel | Promise<PreviewPanel> {
+    // Two requests for one file while the first is still looking for its tab — the
+    // reader's click and the reclaim safety net, say — must end up in the same tab.
+    const key = uri.toString();
+    const pending = this.opening.get(key);
+    if (pending) {
+      return pending;
+    }
     // Opening a preview means the reader is no longer editing this file.
     this.editing.unmark(uri);
     const existing = this.find(uri);
+    if (existing || !this.mayBeHidden(uri)) {
+      // The usual case, and done at once: callers close the tab the preview replaces
+      // straight afterwards, and VS Code must not see the slot empty in between.
+      return this.show(existing, uri, column, fragment, line);
+    }
+    const opening = this.reviveHidden(uri)
+      .then(async (found) => {
+        if (found instanceof PreviewPanel) {
+          return this.show(found, uri, column, fragment, line);
+        }
+        const preview = this.show(undefined, uri, column, fragment, line);
+        // The dead tab goes only now, so the new one takes its place in the reader's eyes.
+        if (found) {
+          await vscode.window.tabGroups.close(found, true);
+        }
+        return preview;
+      })
+      .finally(() => this.opening.delete(key));
+    this.opening.set(key, opening);
+    return opening;
+  }
+
+  private show(
+    existing: PreviewPanel | undefined,
+    uri: vscode.Uri,
+    column: vscode.ViewColumn,
+    fragment?: string,
+    line?: number
+  ): PreviewPanel {
     if (existing) {
       existing.reveal(column);
       if (typeof line === 'number') {
@@ -71,6 +150,23 @@ export class PreviewManager implements vscode.Disposable, PreviewHost {
     return this.track(
       PreviewPanel.create(this.extensionUri, this, uri, column, fragment, false, line)
     );
+  }
+
+  /** Whether a tab of ours with this document's name is one we have not been given. */
+  private mayBeHidden(uri: vscode.Uri): boolean {
+    const title = path.basename(uri.path);
+    return vscode.window.tabGroups.all.some((group) => {
+      const tabs = group.tabs.filter((tab) => isPreviewTab(tab) && tab.label === title).length;
+      const now = Date.now();
+      const known =
+        [...this.panels].filter(
+          (panel) => panel.viewColumn === group.viewColumn && panel.title === title
+        ).length +
+        this.closing.filter(
+          (closed) => closed.until > now && closed.column === group.viewColumn && closed.title === title
+        ).length;
+      return tabs > known;
+    });
   }
 
   markEditing(uri: vscode.Uri): void {
@@ -92,8 +188,13 @@ export class PreviewManager implements vscode.Disposable, PreviewHost {
     this.track(PreviewPanel.create(this.extensionUri, this, uri, column, fragment, true));
   }
 
-  openBeside(uri: vscode.Uri, fragment?: string, line?: number): void {
-    const existing = this.find(uri);
+  async openBeside(uri: vscode.Uri, fragment?: string, line?: number): Promise<void> {
+    const found =
+      this.find(uri) ?? (this.mayBeHidden(uri) ? await this.reviveHidden(uri) : undefined);
+    const existing = found instanceof PreviewPanel ? found : undefined;
+    if (found && !(found instanceof PreviewPanel)) {
+      void vscode.window.tabGroups.close(found, true);
+    }
     if (existing) {
       existing.reveal();
       if (typeof line === 'number') {
@@ -191,6 +292,71 @@ export class PreviewManager implements vscode.Disposable, PreviewHost {
     }
   }
 
+  /**
+   * After a window reload, or a restart of the extension host — which an extension
+   * update causes — VS Code hands a preview tab back to us only when it is shown. Until
+   * then a tab may well be showing `uri` without our knowing, and opening the file would
+   * add a second tab beside it. So before giving up, show each tab of ours that could be
+   * it and has not come back yet, which makes VS Code return it.
+   *
+   * A restart of the extension host is worse: VS Code never hands back the tabs the old
+   * one had, so they stay on screen with no one behind them — links and updates dead.
+   * When nothing comes back, that tab is returned, for the caller to replace.
+   */
+  private async reviveHidden(uri: vscode.Uri): Promise<PreviewPanel | vscode.Tab | undefined> {
+    const title = path.basename(uri.path);
+    for (const group of vscode.window.tabGroups.all) {
+      const candidates = group.tabs
+        .map((tab, index) => ({ tab, index }))
+        .filter(({ tab }) => isPreviewTab(tab) && tab.label === title);
+      const known = [...this.panels].filter(
+        (panel) => panel.viewColumn === group.viewColumn && panel.title === title
+      ).length;
+      // Tabs and the panels behind them cannot be paired up, only counted: every tab
+      // with this title is tried until the ones we do not know have been seen.
+      if (candidates.length <= known) {
+        continue;
+      }
+      const orphan = candidates.find(({ tab }) => this.orphans.has(tab));
+      if (orphan) {
+        return orphan.tab;
+      }
+      if (!(await focusGroup(group.viewColumn))) {
+        continue;
+      }
+      for (const { tab, index } of candidates) {
+        const before = this.panels.size;
+        await vscode.commands.executeCommand('workbench.action.openEditorAtIndex', index);
+        // Either VS Code hands the tab back, or it was one we knew and is now in front.
+        await until(
+          () =>
+            this.panels.size > before ||
+            [...this.panels].some(
+              (panel) =>
+                panel.isVisible && panel.viewColumn === group.viewColumn && panel.title === title
+            ),
+          REVIVE_MS
+        );
+        const found = this.find(uri);
+        if (found) {
+          log.info(`revived the hidden preview of ${uri.path} instead of opening another`);
+          return found;
+        }
+        if (this.panels.size === before && !this.isKnownTabActive(group)) {
+          log.info(`replacing a preview tab left behind by an extension host restart: ${title}`);
+          this.orphans.add(tab);
+          return tab;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** Whether the tab in front of `group` is one of ours that we know. */
+  private isKnownTabActive(group: vscode.TabGroup): boolean {
+    return [...this.panels].some((panel) => panel.isVisible && panel.viewColumn === group.viewColumn);
+  }
+
   private find(uri: vscode.Uri): PreviewPanel | undefined {
     const key = uri.toString();
     for (const panel of this.panels) {
@@ -204,6 +370,9 @@ export class PreviewManager implements vscode.Disposable, PreviewHost {
   private track(panel: PreviewPanel): PreviewPanel {
     this.panels.add(panel);
     panel.onDidDispose(() => {
+      const now = Date.now();
+      this.closing.splice(0, this.closing.length, ...this.closing.filter((closed) => closed.until > now));
+      this.closing.push({ title: panel.title, column: panel.viewColumn, until: now + 2000 });
       this.panels.delete(panel);
       if (this.activePanel === panel) {
         this.activePanel = undefined;

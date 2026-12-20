@@ -79,18 +79,21 @@ export function registerCommands(
 
     // Mirror of switchToEditor: open the preview first so it inherits the tab slot,
     // then close the text editor that was there.
-    manager.open(uri, column, undefined, cursorLine(uri));
+    const opened = manager.open(uri, column, undefined, cursorLine(uri));
+    if (opened instanceof Promise) {
+      await opened;
+    }
     if (isActiveDocument) {
       await closeTextEditorTab(uri);
     }
   });
 
-  register('knowledgeWalk.showPreviewToSide', (argument?: vscode.Uri) => {
+  register('knowledgeWalk.showPreviewToSide', async (argument?: vscode.Uri) => {
     const uri = targetUri(argument);
     if (uri) {
       // The editor stays open next to the preview, so it keeps its edit-mode claim.
-      manager.openBeside(uri, undefined, cursorLine(uri));
       editing.mark(uri);
+      await manager.openBeside(uri, undefined, cursorLine(uri));
     }
   });
 }

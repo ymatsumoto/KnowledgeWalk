@@ -34,8 +34,9 @@ export function registerReclaim(
         if (uri.scheme !== 'file' || !isMarkdownUri(uri) || editing.isEditing(uri)) {
           continue;
         }
-        manager.open(uri, group.viewColumn);
-        void vscode.window.tabGroups.close(tab, true);
+        const opened = manager.open(uri, group.viewColumn);
+        const close = () => vscode.window.tabGroups.close(tab, true);
+        void (opened instanceof Promise ? opened.then(close) : close());
       }
     }
   };
