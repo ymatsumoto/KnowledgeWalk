@@ -145,3 +145,41 @@ test('a link without an extension finds the Markdown file', async () => {
   await closeEverything();
   fs.rmSync(directory, { recursive: true, force: true });
 });
+
+test('a file reached through a linked folder is followed', async () => {
+  // VS Code's watchers do not follow links: the change is seen only at the real path.
+  await closeEverything();
+  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'kw-link-'));
+  const real = path.join(base, 'real');
+  const link = path.join(base, 'link');
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, link, 'dir');
+  try {
+    fs.writeFileSync(path.join(real, 'linked.md'), '# Linked one\n');
+    await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(path.join(link, 'linked.md')));
+    await waitFor('the first version', () => html().includes('Linked one'), 15000);
+
+    fs.writeFileSync(path.join(real, 'linked.md'), '# Linked two\n');
+    await waitFor('the second version', () => html().includes('Linked two'), 10000);
+  } finally {
+    await closeEverything();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('unsaved edits in an editor beside the preview are shown, and saved ones too', async () => {
+  await closeEverything();
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(file, '# Saved\n');
+  const editor = await openInEditor();
+  await vscode.commands.executeCommand('knowledgeWalk.showPreviewToSide');
+  await waitFor('the saved text', () => html().includes('Saved'), 15000);
+
+  await editor.edit((edit) => edit.insert(new vscode.Position(1, 0), '\nTyped, not saved.\n'));
+  await waitFor('the unsaved edit', () => html().includes('Typed, not saved.'), 10000);
+
+  await editor.document.save();
+  fs.writeFileSync(file, '# Rewritten on disk\n');
+  await waitFor('the rewrite on disk', () => html().includes('Rewritten on disk'), 10000);
+  await closeEverything();
+});

@@ -225,7 +225,7 @@ export const workspace = {
   onDidChangeWorkspaceFolders(_listener: () => void) {
     return { dispose() {} };
   },
-  textDocuments: [] as { uri: Uri; getText(): string }[],
+  textDocuments: [] as { uri: Uri; isDirty: boolean; isUntitled: boolean; getText(): string }[],
   fs: {
     async stat(uri: Uri): Promise<{ type: number }> {
       if (statPaths.has(uri.path)) {

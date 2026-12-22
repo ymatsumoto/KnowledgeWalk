@@ -76,6 +76,9 @@ export class PreviewPanel {
   private lastNavigationAt = 0;
   private lastTitle = '';
   private lastColumn: vscode.ViewColumn | undefined;
+  /** The document last read for a render, and its size and time on disk then. */
+  private rendered: { uri: string; stamp: string | undefined } | undefined;
+  private polling = false;
   private lastScroll:
     | { mode: NavMode; scrollTop: number; anchored: boolean; final: boolean; at: number }
     | undefined;
@@ -126,6 +129,8 @@ export class PreviewPanel {
       this.disposables
     );
     this.panel.onDidDispose(() => this.dispose(), undefined, this.disposables);
+    const poll = setInterval(() => void this.pollForChange(), POLL_MS);
+    this.disposables.push(new vscode.Disposable(() => clearInterval(poll)));
     this.panel.onDidChangeViewState(
       () => {
         this.lastColumn = this.panel.viewColumn;
@@ -491,15 +496,20 @@ export class PreviewPanel {
 
     let html: string;
     try {
-      const [text, renderer, plugins] = await Promise.all([
-        readDocumentText(uri),
+      // The stamp is taken before the read: a write in between is then seen as a change
+      // by the next poll, rather than hidden behind a stamp newer than the text.
+      const stamping = fileStamp(uri);
+      const [text, renderer, plugins, , stamp] = await Promise.all([
+        stamping.then(() => readDocumentText(uri)),
         // Loaded on demand: markdown-it, highlight.js and KaTeX together are the bulk of
         // the extension bundle, and activation should not pay for them.
         import('./renderer/markdown'),
         cfg.markdownExtensions ? markdownPlugins() : undefined,
         // Warmed alongside the read; prepare() below needs it, and so do wiki links.
         this.host.wikiIndex.ensure(),
+        stamping,
       ]);
+      this.rendered = { uri: uri.toString(), stamp };
       // The reader can close the tab, or switch to the editor, while we are reading.
       // Touching the panel after that throws, so bail at every await boundary — this is
       // not a render failure and must not be counted as one.
@@ -736,6 +746,39 @@ export class PreviewPanel {
     void this.render('push');
   }
 
+  /**
+   * The safety net under the watchers. Change events never come for some files — on a
+   * network drive, under /mnt/c in WSL, past the system's limit on watches, or written
+   * the moment before a watch began — and the reader would be left looking at an old
+   * page until they reopened it. While the preview is on screen, its file's size and
+   * time are checked every few seconds instead.
+   */
+  private async pollForChange(): Promise<void> {
+    const rendered = this.rendered;
+    const uri = this.currentUri;
+    if (
+      this.polling ||
+      this.disposed ||
+      !this.ready ||
+      !this.panel.visible ||
+      !rendered?.stamp ||
+      !uri ||
+      uri.toString() !== rendered.uri
+    ) {
+      return;
+    }
+    this.polling = true;
+    try {
+      const stamp = await fileStamp(uri);
+      if (stamp && stamp !== rendered.stamp && this.rendered === rendered && !this.disposed) {
+        log.debug(`${uri.fsPath} changed with no event from the watchers; refreshing`);
+        await this.render('refresh');
+      }
+    } finally {
+      this.polling = false;
+    }
+  }
+
   dispose(): void {
     if (this.disposed) {
       return;
@@ -749,6 +792,22 @@ export class PreviewPanel {
       disposable.dispose();
     }
     this.panel.dispose();
+  }
+}
+
+/** How often a preview on screen checks its file for a change the watchers missed. */
+const POLL_MS = 2000;
+
+/** The file's size and modification time, or undefined where it has none. */
+async function fileStamp(uri: vscode.Uri): Promise<string | undefined> {
+  if (uri.scheme === 'untitled') {
+    return undefined;
+  }
+  try {
+    const stat = await vscode.workspace.fs.stat(uri);
+    return `${stat.mtime}:${stat.size}`;
+  } catch {
+    return undefined;
   }
 }
 
