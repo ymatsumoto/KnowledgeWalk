@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.3
+
+Previews that stopped following their file:
+
+- A file edited outside VS Code while VS Code also held it open — as a chat session does
+  with the files an agent edits — could stay old in the preview until it was reopened.
+  The preview now reads the file from disk unless it has unsaved changes in an editor.
+- A file reached through a symbolic link (a linked folder, or a link to the file) is
+  followed: VS Code's watchers do not follow links, so its real place is watched too.
+- A preview on screen checks its file every two seconds as well, for the places where
+  change events never come: network drives, `/mnt/c` in WSL, or past the system's limit
+  on watched files.
+
 ## 0.5.2
 
 - In VS Code for the Web (a tunnel, vscode.dev, `code serve-web`), clicking a link in a
